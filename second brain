@@ -1,0 +1,473 @@
+import { useState, useEffect, useRef } from "react";
+
+const INITIAL_NOTES = [
+  {
+    id: 1,
+    type: "message",
+    title: "Restaurant rec from John",
+    content: "John recommended Burnt Ends BBQ on Teck Lim Road — says the pork jowl is insane. Great for a casual dinner. Book ahead on weekends.",
+    tags: ["food", "john", "singapore", "restaurants"],
+    source: "WhatsApp · John Tan",
+    date: "2024-11-14",
+    color: "#f97316",
+    icon: "💬",
+  },
+  {
+    id: 2,
+    type: "article",
+    title: "The Psychology of Compounding Returns",
+    content: "Saved from Morgan Housel's blog: 'The single most powerful thing money can do is give you time. Not things, not status — time.' The piece argues that emotional discipline during downturns matters more than picking the right stocks.",
+    tags: ["investing", "finance", "psychology", "reading"],
+    source: "Morgan Housel · Collaborative Fund",
+    date: "2024-09-03",
+    color: "#22c55e",
+    icon: "📰",
+  },
+  {
+    id: 3,
+    type: "screenshot",
+    title: "Stoic quote on resilience",
+    content: "\"You have power over your mind, not outside events. Realize this and you will find strength.\" — Marcus Aurelius. Saved from Instagram.",
+    tags: ["philosophy", "stoicism", "mindset", "quotes"],
+    source: "Screenshot · Instagram",
+    date: "2025-01-20",
+    color: "#a855f7",
+    icon: "🖼️",
+  },
+  {
+    id: 4,
+    type: "note",
+    title: "Book notes: Deep Work by Cal Newport",
+    content: "Key idea: Deep work is the ability to focus without distraction on cognitively demanding tasks. Newport's rule: schedule blocks of 90 min with no phone. Apply to coding and writing sessions. Also: 'Shallow work prevents you from getting fired, but deep work gets you promoted.'",
+    tags: ["books", "productivity", "focus", "cal newport"],
+    source: "Personal Note",
+    date: "2025-02-11",
+    color: "#3b82f6",
+    icon: "📓",
+  },
+  {
+    id: 5,
+    type: "bookmark",
+    title: "CSS Grid interactive guide",
+    content: "Josh Comeau's interactive guide to CSS Grid. Phenomenal visual explanations of grid-template-areas, auto-fill vs auto-fit, and alignment. Bookmark for whenever CSS layout gets confusing.",
+    tags: ["css", "frontend", "design", "development", "reference"],
+    source: "Bookmark · joshwcomeau.com",
+    date: "2025-03-05",
+    color: "#06b6d4",
+    icon: "🔖",
+  },
+  {
+    id: 6,
+    type: "document",
+    title: "Q2 2025 Project kickoff notes",
+    content: "Meeting with Sarah and Marcus. Decided to pivot from mobile-first to progressive web app approach. Budget approved: $40k. Launch target: end of Q3. Sarah owns design, Marcus owns backend. Follow up on API rate limits question.",
+    tags: ["work", "project", "meetings", "q2", "sarah", "marcus"],
+    source: "Document · Notion export",
+    date: "2025-04-18",
+    color: "#f43f5e",
+    icon: "📄",
+  },
+];
+
+const TYPE_ICONS = {
+  message: "💬",
+  article: "📰",
+  screenshot: "🖼️",
+  note: "📓",
+  bookmark: "🔖",
+  document: "📄",
+};
+
+const TYPE_LABELS = {
+  message: "Message",
+  article: "Article",
+  screenshot: "Screenshot",
+  note: "Note",
+  bookmark: "Bookmark",
+  document: "Document",
+};
+
+function formatDate(d) {
+  return new Date(d).toLocaleDateString("en-SG", { year: "numeric", month: "short", day: "numeric" });
+}
+
+function callClaude(messages, systemPrompt) {
+  return fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model: "claude-sonnet-4-20250514",
+      max_tokens: 1000,
+      system: systemPrompt,
+      messages,
+    }),
+  }).then(r => r.json()).then(d => d.content?.map(c => c.text || "").join("") || "");
+}
+
+export default function SecondBrain() {
+  const [notes, setNotes] = useState(INITIAL_NOTES);
+  const [query, setQuery] = useState("");
+  const [aiAnswer, setAiAnswer] = useState(null);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [activeType, setActiveType] = useState("all");
+  const [selectedNote, setSelectedNote] = useState(null);
+  const [addOpen, setAddOpen] = useState(false);
+  const [addForm, setAddForm] = useState({ title: "", content: "", type: "note", source: "" });
+  const [addLoading, setAddLoading] = useState(false);
+  const [relatedNotes, setRelatedNotes] = useState([]);
+  const [tab, setTab] = useState("vault"); // vault | ask
+  const queryRef = useRef(null);
+
+  const filteredNotes = notes.filter(n =>
+    (activeType === "all" || n.type === activeType) &&
+    (!query || n.title.toLowerCase().includes(query.toLowerCase()) ||
+      n.content.toLowerCase().includes(query.toLowerCase()) ||
+      n.tags.some(t => t.toLowerCase().includes(query.toLowerCase())))
+  );
+
+  async function handleAsk(e) {
+    e.preventDefault();
+    if (!query.trim()) return;
+    setAiLoading(true);
+    setAiAnswer(null);
+    const system = `You are a personal knowledge assistant. The user has a "Second Brain" — a collection of saved notes, messages, screenshots, bookmarks, and documents. Given their vault content and a question, find and summarize the most relevant information. Be concise, specific, and cite the source note titles when referencing them. If nothing matches, say so honestly.
+
+VAULT CONTENTS:
+${notes.map(n => `[${n.title}] (${n.source}, ${n.date})\n${n.content}`).join("\n\n---\n\n")}`;
+    const answer = await callClaude([{ role: "user", content: query }], system).catch(() => "Could not reach AI. Please try again.");
+    setAiAnswer(answer);
+    setAiLoading(false);
+  }
+
+  async function handleAddNote(e) {
+    e.preventDefault();
+    if (!addForm.title || !addForm.content) return;
+    setAddLoading(true);
+    const system = `You are a note tagging assistant. Given a note's title, content, and type, return ONLY a JSON array of 3-6 lowercase tags (single words or short phrases) that would help retrieve this note later. No explanation, just the JSON array.`;
+    let tags = [];
+    try {
+      const raw = await callClaude([{ role: "user", content: `Title: ${addForm.title}\nType: ${addForm.type}\nContent: ${addForm.content}` }], system);
+      const clean = raw.replace(/```json|```/g, "").trim();
+      tags = JSON.parse(clean);
+    } catch { tags = [addForm.type]; }
+    const newNote = {
+      id: Date.now(),
+      type: addForm.type,
+      title: addForm.title,
+      content: addForm.content,
+      tags,
+      source: addForm.source || `${TYPE_LABELS[addForm.type]} · Manual entry`,
+      date: new Date().toISOString().split("T")[0],
+      color: ["#f97316","#22c55e","#a855f7","#3b82f6","#06b6d4","#f43f5e"][Math.floor(Math.random()*6)],
+      icon: TYPE_ICONS[addForm.type],
+    };
+    setNotes(prev => [newNote, ...prev]);
+    setAddOpen(false);
+    setAddForm({ title: "", content: "", type: "note", source: "" });
+    setAddLoading(false);
+  }
+
+  async function handleSelectNote(note) {
+    setSelectedNote(note);
+    // find related notes via AI
+    const system = `You are a knowledge graph assistant. Given a note and a vault, return ONLY a JSON array of note IDs (numbers) that are most semantically related to the given note. Return 2-3 IDs maximum. No explanation, just the JSON array of numbers.
+
+VAULT:
+${notes.filter(n => n.id !== note.id).map(n => `ID:${n.id} [${n.title}] tags:${n.tags.join(",")}`).join("\n")}`;
+    try {
+      const raw = await callClaude([{ role: "user", content: `Note: ${note.title}\nTags: ${note.tags.join(",")}\nContent: ${note.content.slice(0, 200)}` }], system);
+      const clean = raw.replace(/```json|```/g, "").trim();
+      const ids = JSON.parse(clean);
+      setRelatedNotes(notes.filter(n => ids.includes(n.id)));
+    } catch { setRelatedNotes([]); }
+  }
+
+  const typeCounts = ["all", ...Object.keys(TYPE_LABELS)].reduce((acc, t) => {
+    acc[t] = t === "all" ? notes.length : notes.filter(n => n.type === t).length;
+    return acc;
+  }, {});
+
+  return (
+    <div style={{
+      fontFamily: "'Georgia', 'Times New Roman', serif",
+      background: "#0e0e0f",
+      minHeight: "100vh",
+      color: "#e8e3d8",
+    }}>
+      <style>{`
+        @import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;0,600;1,300;1,400&family=JetBrains+Mono:wght@300;400&display=swap');
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        ::-webkit-scrollbar { width: 4px; }
+        ::-webkit-scrollbar-track { background: #1a1a1b; }
+        ::-webkit-scrollbar-thumb { background: #3a3a3c; border-radius: 2px; }
+        .note-card { transition: transform 0.18s ease, box-shadow 0.18s ease; cursor: pointer; }
+        .note-card:hover { transform: translateY(-2px); box-shadow: 0 8px 32px rgba(0,0,0,0.5); }
+        .tag { display: inline-block; font-size: 10px; font-family: 'JetBrains Mono', monospace; letter-spacing: 0.05em; padding: 2px 8px; border-radius: 20px; background: rgba(255,255,255,0.07); color: #a09a8e; margin: 2px 2px 0 0; }
+        .tab-btn { background: none; border: none; color: #706a60; font-family: 'Cormorant Garamond', serif; font-size: 18px; letter-spacing: 0.05em; cursor: pointer; padding: 8px 0; transition: color 0.2s; border-bottom: 2px solid transparent; }
+        .tab-btn.active { color: #e8e3d8; border-bottom-color: #c9a96e; }
+        .filter-btn { background: none; border: 1px solid #2a2a2c; color: #706a60; font-family: 'JetBrains Mono', monospace; font-size: 11px; cursor: pointer; padding: 5px 12px; border-radius: 20px; transition: all 0.15s; white-space: nowrap; }
+        .filter-btn.active, .filter-btn:hover { border-color: #c9a96e; color: #c9a96e; }
+        .ask-input { width: 100%; background: #1a1a1b; border: 1px solid #2e2e30; color: #e8e3d8; font-family: 'Cormorant Garamond', serif; font-size: 20px; padding: 18px 24px; border-radius: 12px; outline: none; transition: border-color 0.2s; }
+        .ask-input:focus { border-color: #c9a96e; }
+        .ask-btn { background: #c9a96e; color: #0e0e0f; border: none; font-family: 'Cormorant Garamond', serif; font-size: 16px; font-weight: 600; letter-spacing: 0.05em; padding: 0 28px; border-radius: 10px; cursor: pointer; transition: background 0.2s; white-space: nowrap; }
+        .ask-btn:hover { background: #e0c080; }
+        .modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.8); z-index: 100; display: flex; align-items: center; justify-content: center; padding: 20px; backdrop-filter: blur(4px); }
+        .modal { background: #17171a; border: 1px solid #2e2e30; border-radius: 16px; padding: 32px; max-width: 600px; width: 100%; max-height: 90vh; overflow-y: auto; }
+        .form-input { width: 100%; background: #1a1a1b; border: 1px solid #2e2e30; color: #e8e3d8; font-family: 'Cormorant Garamond', serif; font-size: 16px; padding: 12px 16px; border-radius: 8px; outline: none; margin-top: 6px; transition: border-color 0.2s; }
+        .form-input:focus { border-color: #c9a96e; }
+        .submit-btn { background: #c9a96e; color: #0e0e0f; border: none; font-family: 'Cormorant Garamond', serif; font-size: 16px; font-weight: 600; padding: 12px 28px; border-radius: 8px; cursor: pointer; transition: background 0.2s; }
+        .submit-btn:hover { background: #e0c080; }
+        .submit-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+        .cancel-btn { background: none; border: 1px solid #2e2e30; color: #706a60; font-family: 'Cormorant Garamond', serif; font-size: 16px; padding: 12px 24px; border-radius: 8px; cursor: pointer; transition: all 0.15s; }
+        .cancel-btn:hover { border-color: #706a60; color: #e8e3d8; }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+        .fade-in { animation: fadeIn 0.3s ease forwards; }
+        @keyframes pulse { 0%, 100% { opacity: 0.4; } 50% { opacity: 1; } }
+        .pulse { animation: pulse 1.5s ease infinite; }
+      `}</style>
+
+      {/* Header */}
+      <header style={{ borderBottom: "1px solid #1e1e20", padding: "20px 32px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+        <div>
+          <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 28, fontWeight: 300, letterSpacing: "0.1em", color: "#e8e3d8" }}>
+            ◈ Second Brain
+          </div>
+          <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 11, color: "#50504a", letterSpacing: "0.08em", marginTop: 2 }}>
+            {notes.length} MEMORIES · PERSONAL KNOWLEDGE VAULT
+          </div>
+        </div>
+        <button
+          onClick={() => setAddOpen(true)}
+          style={{ background: "none", border: "1px solid #c9a96e", color: "#c9a96e", fontFamily: "'Cormorant Garamond', serif", fontSize: 15, letterSpacing: "0.06em", padding: "10px 22px", borderRadius: 8, cursor: "pointer", transition: "all 0.2s" }}
+          onMouseOver={e => { e.target.style.background = "#c9a96e"; e.target.style.color = "#0e0e0f"; }}
+          onMouseOut={e => { e.target.style.background = "none"; e.target.style.color = "#c9a96e"; }}
+        >
+          + Add Memory
+        </button>
+      </header>
+
+      {/* Tabs */}
+      <div style={{ padding: "0 32px", borderBottom: "1px solid #1e1e20", display: "flex", gap: 32 }}>
+        <button className={`tab-btn ${tab === "vault" ? "active" : ""}`} onClick={() => setTab("vault")}>Vault</button>
+        <button className={`tab-btn ${tab === "ask" ? "active" : ""}`} onClick={() => { setTab("ask"); setTimeout(() => queryRef.current?.focus(), 100); }}>Ask AI</button>
+      </div>
+
+      {tab === "ask" ? (
+        /* ASK AI TAB */
+        <div style={{ maxWidth: 760, margin: "60px auto", padding: "0 32px" }}>
+          <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 42, fontWeight: 300, letterSpacing: "0.04em", marginBottom: 8, color: "#e8e3d8" }}>
+            What do you want to remember?
+          </div>
+          <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 12, color: "#50504a", letterSpacing: "0.06em", marginBottom: 40 }}>
+            ASK ANYTHING ABOUT YOUR SAVED NOTES, MESSAGES & DOCUMENTS
+          </div>
+          <form onSubmit={handleAsk} style={{ display: "flex", gap: 12, marginBottom: 32 }}>
+            <input
+              ref={queryRef}
+              className="ask-input"
+              value={query}
+              onChange={e => setQuery(e.target.value)}
+              placeholder="What restaurant did John recommend last year?"
+            />
+            <button className="ask-btn" type="submit" disabled={aiLoading} style={{ height: 62 }}>
+              {aiLoading ? "…" : "Ask"}
+            </button>
+          </form>
+          {/* Suggested queries */}
+          {!aiAnswer && !aiLoading && (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 10, marginBottom: 40 }}>
+              {[
+                "What restaurant did John recommend?",
+                "Where was the article about investing?",
+                "What did Cal Newport say about deep work?",
+                "Any notes from my Q2 project meeting?",
+              ].map(q => (
+                <button key={q} onClick={() => { setQuery(q); }} style={{ background: "#17171a", border: "1px solid #2a2a2c", color: "#a09a8e", fontFamily: "'Cormorant Garamond', serif", fontSize: 14, padding: "8px 16px", borderRadius: 20, cursor: "pointer", transition: "all 0.15s" }}
+                  onMouseOver={e => e.currentTarget.style.borderColor = "#c9a96e"}
+                  onMouseOut={e => e.currentTarget.style.borderColor = "#2a2a2c"}
+                >{q}</button>
+              ))}
+            </div>
+          )}
+          {aiLoading && (
+            <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "28px 0" }}>
+              <div style={{ display: "flex", gap: 5 }}>
+                {[0, 1, 2].map(i => (
+                  <div key={i} className="pulse" style={{ width: 7, height: 7, borderRadius: "50%", background: "#c9a96e", animationDelay: `${i * 0.2}s` }} />
+                ))}
+              </div>
+              <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 12, color: "#50504a", letterSpacing: "0.06em" }}>SEARCHING YOUR VAULT…</span>
+            </div>
+          )}
+          {aiAnswer && (
+            <div className="fade-in" style={{ background: "#17171a", border: "1px solid #2e2e30", borderLeft: "3px solid #c9a96e", borderRadius: 12, padding: 28 }}>
+              <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 10, color: "#c9a96e", letterSpacing: "0.1em", marginBottom: 14 }}>◈ SECOND BRAIN ANSWER</div>
+              <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 18, lineHeight: 1.75, color: "#d8d3c8", whiteSpace: "pre-wrap" }}>{aiAnswer}</div>
+              <button onClick={() => setAiAnswer(null)} style={{ marginTop: 18, background: "none", border: "none", color: "#50504a", fontFamily: "'JetBrains Mono', monospace", fontSize: 11, cursor: "pointer", letterSpacing: "0.05em" }}>CLEAR ANSWER</button>
+            </div>
+          )}
+        </div>
+      ) : (
+        /* VAULT TAB */
+        <div style={{ display: "flex", height: "calc(100vh - 120px)" }}>
+          {/* Sidebar */}
+          <div style={{ width: 220, borderRight: "1px solid #1e1e20", padding: "24px 16px", flexShrink: 0, overflowY: "auto" }}>
+            <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 10, color: "#50504a", letterSpacing: "0.1em", marginBottom: 14, paddingLeft: 8 }}>FILTER BY TYPE</div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              {["all", ...Object.keys(TYPE_LABELS)].map(type => (
+                <button
+                  key={type}
+                  className={`filter-btn ${activeType === type ? "active" : ""}`}
+                  onClick={() => setActiveType(type)}
+                  style={{ display: "flex", justifyContent: "space-between", alignItems: "center", textAlign: "left" }}
+                >
+                  <span>{type === "all" ? "✦ All" : `${TYPE_ICONS[type]} ${TYPE_LABELS[type]}`}</span>
+                  <span style={{ opacity: 0.5, fontSize: 10 }}>{typeCounts[type]}</span>
+                </button>
+              ))}
+            </div>
+            <div style={{ marginTop: 32, borderTop: "1px solid #1e1e20", paddingTop: 20 }}>
+              <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 10, color: "#50504a", letterSpacing: "0.1em", marginBottom: 14, paddingLeft: 8 }}>SEARCH</div>
+              <input
+                className="form-input"
+                placeholder="Search notes…"
+                value={query}
+                onChange={e => setQuery(e.target.value)}
+                style={{ fontSize: 14, padding: "10px 14px" }}
+              />
+            </div>
+          </div>
+
+          {/* Notes grid */}
+          <div style={{ flex: 1, overflowY: "auto", padding: "24px 28px" }}>
+            {filteredNotes.length === 0 ? (
+              <div style={{ textAlign: "center", padding: "80px 0", color: "#50504a", fontFamily: "'Cormorant Garamond', serif", fontSize: 20 }}>
+                No memories found
+              </div>
+            ) : (
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: 16 }}>
+                {filteredNotes.map(note => (
+                  <div
+                    key={note.id}
+                    className="note-card fade-in"
+                    onClick={() => handleSelectNote(note)}
+                    style={{
+                      background: "#17171a",
+                      border: "1px solid #2a2a2c",
+                      borderTop: `3px solid ${note.color}`,
+                      borderRadius: 12,
+                      padding: "20px",
+                    }}
+                  >
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 10 }}>
+                      <span style={{ fontSize: 22 }}>{note.icon}</span>
+                      <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 10, color: "#50504a", letterSpacing: "0.05em" }}>
+                        {formatDate(note.date)}
+                      </span>
+                    </div>
+                    <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 17, fontWeight: 500, color: "#e8e3d8", marginBottom: 8, lineHeight: 1.3 }}>
+                      {note.title}
+                    </div>
+                    <div style={{ fontFamily: "'Georgia', serif", fontSize: 13, color: "#908a80", lineHeight: 1.6, marginBottom: 12, display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical", overflow: "hidden" }}>
+                      {note.content}
+                    </div>
+                    <div style={{ marginBottom: 10 }}>
+                      {note.tags.slice(0, 4).map(t => <span key={t} className="tag">#{t}</span>)}
+                    </div>
+                    <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 10, color: "#50504a", letterSpacing: "0.04em" }}>
+                      {note.source}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Note Detail Modal */}
+      {selectedNote && (
+        <div className="modal-overlay" onClick={e => { if (e.target === e.currentTarget) setSelectedNote(null); }}>
+          <div className="modal fade-in" style={{ maxWidth: 680 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 24 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                <span style={{ fontSize: 28 }}>{selectedNote.icon}</span>
+                <div>
+                  <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 10, color: "#c9a96e", letterSpacing: "0.1em", marginBottom: 4 }}>
+                    {TYPE_LABELS[selectedNote.type].toUpperCase()}
+                  </div>
+                  <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 24, fontWeight: 500, color: "#e8e3d8", lineHeight: 1.2 }}>
+                    {selectedNote.title}
+                  </div>
+                </div>
+              </div>
+              <button onClick={() => setSelectedNote(null)} style={{ background: "none", border: "none", color: "#50504a", fontSize: 24, cursor: "pointer", lineHeight: 1 }}>×</button>
+            </div>
+            <div style={{ background: "#1a1a1b", borderRadius: 10, padding: "20px", marginBottom: 20 }}>
+              <p style={{ fontFamily: "'Georgia', serif", fontSize: 16, color: "#c8c3b8", lineHeight: 1.75 }}>{selectedNote.content}</p>
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20 }}>
+              <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 11, color: "#706a60" }}>{selectedNote.source}</div>
+              <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 11, color: "#706a60" }}>{formatDate(selectedNote.date)}</div>
+            </div>
+            <div style={{ marginBottom: 24 }}>
+              {selectedNote.tags.map(t => <span key={t} className="tag">#{t}</span>)}
+            </div>
+            {relatedNotes.length > 0 && (
+              <div>
+                <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 10, color: "#50504a", letterSpacing: "0.1em", marginBottom: 12 }}>◈ CONNECTED MEMORIES</div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  {relatedNotes.map(r => (
+                    <div key={r.id} onClick={() => handleSelectNote(r)} style={{ background: "#1a1a1b", border: `1px solid #2a2a2c`, borderLeft: `3px solid ${r.color}`, borderRadius: 8, padding: "12px 16px", cursor: "pointer", transition: "border-color 0.15s" }}
+                      onMouseOver={e => e.currentTarget.style.borderColor = r.color}
+                      onMouseOut={e => e.currentTarget.style.borderLeftColor = r.color}
+                    >
+                      <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 15, color: "#d8d3c8" }}>{r.icon} {r.title}</div>
+                      <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 10, color: "#50504a", marginTop: 4 }}>{r.source}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Add Note Modal */}
+      {addOpen && (
+        <div className="modal-overlay" onClick={e => { if (e.target === e.currentTarget) setAddOpen(false); }}>
+          <div className="modal fade-in">
+            <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 28, fontWeight: 300, marginBottom: 6, color: "#e8e3d8" }}>Add a Memory</div>
+            <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 11, color: "#50504a", letterSpacing: "0.06em", marginBottom: 28 }}>AI WILL AUTO-TAG YOUR NOTE</div>
+            <form onSubmit={handleAddNote}>
+              <div style={{ marginBottom: 18 }}>
+                <label style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 10, color: "#706a60", letterSpacing: "0.08em", display: "block" }}>TYPE</label>
+                <select className="form-input" value={addForm.type} onChange={e => setAddForm(f => ({ ...f, type: e.target.value }))}>
+                  {Object.entries(TYPE_LABELS).map(([v, l]) => <option key={v} value={v}>{TYPE_ICONS[v]} {l}</option>)}
+                </select>
+              </div>
+              <div style={{ marginBottom: 18 }}>
+                <label style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 10, color: "#706a60", letterSpacing: "0.08em", display: "block" }}>TITLE</label>
+                <input className="form-input" required placeholder="Give it a memorable name…" value={addForm.title} onChange={e => setAddForm(f => ({ ...f, title: e.target.value }))} />
+              </div>
+              <div style={{ marginBottom: 18 }}>
+                <label style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 10, color: "#706a60", letterSpacing: "0.08em", display: "block" }}>CONTENT</label>
+                <textarea className="form-input" required rows={5} placeholder="Paste your note, message, or save content here…" value={addForm.content} onChange={e => setAddForm(f => ({ ...f, content: e.target.value }))} style={{ resize: "vertical" }} />
+              </div>
+              <div style={{ marginBottom: 28 }}>
+                <label style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 10, color: "#706a60", letterSpacing: "0.08em", display: "block" }}>SOURCE (optional)</label>
+                <input className="form-input" placeholder="e.g. WhatsApp · John, Twitter, Article URL…" value={addForm.source} onChange={e => setAddForm(f => ({ ...f, source: e.target.value }))} />
+              </div>
+              <div style={{ display: "flex", gap: 12, justifyContent: "flex-end" }}>
+                <button type="button" className="cancel-btn" onClick={() => setAddOpen(false)}>Cancel</button>
+                <button type="submit" className="submit-btn" disabled={addLoading}>
+                  {addLoading ? "◈ Tagging…" : "◈ Save Memory"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
